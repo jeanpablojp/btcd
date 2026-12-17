@@ -102,6 +102,20 @@ func TestParseDescKey(t *testing.T) {
 		_, err := parseDescKey("abcd", keyFormCompressed)
 		require.Error(t, err)
 	})
+
+	t.Run("one element multipath rejected", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := parseDescKey(basicTestXpub+"/<0>/*", keyFormCompressed)
+		require.Error(t, err)
+	})
+
+	t.Run("wildcard before the last step rejected", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := parseDescKey(basicTestXpub+"/*/0", keyFormCompressed)
+		require.Error(t, err)
+	})
 }
 
 // TestIsPubKeyLen checks the public-key length classification: 32 (x-only), 33
@@ -209,6 +223,9 @@ func TestKeyOriginValidation(t *testing.T) {
 	}, {
 		name:   "too short fingerprint",
 		origin: "[deadbef/0h/0h/0h]",
+	}, {
+		name:   "six character fingerprint",
+		origin: "[deadbe]",
 	}, {
 		name:   "too long fingerprint",
 		origin: "[deadbeeef/0h/0h/0h]",

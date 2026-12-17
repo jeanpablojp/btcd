@@ -110,17 +110,20 @@ func TestDescriptorDifferential(t *testing.T) {
 }
 
 // planScriptSigAdjustment returns how much larger the scriptSig this package
-// reports for a plan is than the one rust-miniscript reports, which is only
-// non-zero for a legacy P2SH.
+// reports for a plan is than the rustSize rust-miniscript reports, which is
+// only non-zero for a legacy P2SH.
 //
 // For one of those, rust does not count the redeem script at all, because its
 // plan hands it to the PSBT input as a separate field instead of producing
 // scriptSig bytes. Plan.Satisfy does produce them, so its size has to cover the
 // redeem script push. Note rust's own max_weight_to_satisfy counts the redeem
-// script too, i.e. its two APIs disagree with each other. No byte is added for
-// the var-int here: rust sizes a legacy scriptSig like a witness, whose element
-// count takes the byte our convention spends on the var-int prefix.
-func planScriptSigAdjustment(t *testing.T, d *Descriptor) uint64 {
+// script too, i.e. its two APIs disagree with each other. rust sizes a legacy
+// scriptSig like a witness, whose element count takes one byte where our
+// convention spends the var-int prefix, and that var-int takes three bytes
+// once the scriptSig reaches 253, which a 2-of-3 multisig does.
+func planScriptSigAdjustment(t *testing.T, d *Descriptor,
+	rustSize uint64) uint64 {
+
 	t.Helper()
 
 	switch d.DescType() {
@@ -128,12 +131,39 @@ func planScriptSigAdjustment(t *testing.T, d *Descriptor) uint64 {
 		// The redeem script of a legacy P2SH is its script code.
 		redeem, err := d.ScriptCodeAt(0, 0)
 		require.NoError(t, err)
+		push := uint64(pushOpcodeSize(len(redeem)) + len(redeem))
 
-		return uint64(pushOpcodeSize(len(redeem)) + len(redeem))
+		// The scriptSig without its var-int is rust's size less the
+		// element count, plus the redeem script push.
+		scriptSig := rustSize - 1 + push
+
+		return push + uint64(varintLen(scriptSig)) - 1
 
 	default:
 		return 0
 	}
+}
+
+// TestPlanScriptSigAdjustmentVarInt checks the adjustment against the plan of a
+// legacy 2-of-3 multisig, whose scriptSig is 254 bytes and takes a three-byte
+// var-int. rust-miniscript 698b97f, the commit the README cites, sizes it at
+// 592 weight units and 148 bytes, as it does a 2-of-2.
+func TestPlanScriptSigAdjustmentVarInt(t *testing.T) {
+	t.Parallel()
+
+	d, err := NewDescriptor("sh(multi(2," + genCompressed + "," +
+		secretTwoKey + "," + bipKeyCompressed + "))")
+	require.NoError(t, err)
+
+	plan, err := d.PlanAt(0, 0, Assets{
+		LookupEcdsaSig: func(string) bool { return true },
+	})
+	require.NoError(t, err)
+
+	const rustWeight, rustScriptSig = 592, 148
+	adjust := planScriptSigAdjustment(t, d, rustScriptSig)
+	require.EqualValues(t, rustScriptSig+adjust, plan.ScriptSigSize())
+	require.EqualValues(t, rustWeight+4*adjust, plan.SatisfactionWeight())
 }
 
 // mustUint64 parses a decimal reference value.
@@ -212,8 +242,9 @@ func checkDescriptor(t *testing.T, expr string, rec *descRecords) {
 
 		// The scriptSig accounting of a legacy P2SH plan intentionally
 		// differs from rust-miniscript, see planScriptSigAdjustment.
-		adjust := planScriptSigAdjustment(t, d)
-		wantScriptSig := mustUint64(t, rec.plan[1]) + adjust
+		rustScriptSig := mustUint64(t, rec.plan[1])
+		adjust := planScriptSigAdjustment(t, d, rustScriptSig)
+		wantScriptSig := rustScriptSig + adjust
 		wantWitness := mustUint64(t, rec.plan[2])
 		wantWeight := mustUint64(t, rec.plan[0]) + 4*adjust
 

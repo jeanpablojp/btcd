@@ -250,3 +250,44 @@ func TestLiftHashCommitments(t *testing.T) {
 		})
 	}
 }
+
+// The compressed and x-only keys of the secret key 2 and the x-only key of the
+// secret key 4, for the tests that need more keys than the BIP vectors give.
+const (
+	secretTwoKey = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7" +
+		"abac09b95c709ee5"
+	secretTwoXOnly = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7" +
+		"abac09b95c709ee5"
+	secretFourXOnly = "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758" +
+		"474fa94abe8c4cd13"
+)
+
+// TestLiftMultisigAndAfter checks the lift of a bare multisig, of a k-of-n
+// multisig with 1 < k < n, and of an absolute time lock.
+func TestLiftMultisigAndAfter(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := genCompressed, bipKeyCompressed, secretTwoKey
+	tests := []struct {
+		desc string
+		want string
+	}{{
+		desc: "multi(1," + a + "," + b + ")",
+		want: "or(pk(" + a + "),pk(" + b + "))",
+	}, {
+		desc: "wsh(multi(2," + a + "," + b + "," + c + "))",
+		want: "thresh(2,pk(" + a + "),pk(" + b + "),pk(" + c + "))",
+	}, {
+		desc: "wsh(and_v(v:pk(" + a + "),after(100)))",
+		want: "and(pk(" + a + "),after(100))",
+	}}
+
+	for _, tc := range tests {
+		d, err := NewDescriptor(tc.desc)
+		require.NoError(t, err)
+
+		policy, err := d.Lift()
+		require.NoError(t, err)
+		require.Equal(t, tc.want, policy.String(), tc.desc)
+	}
+}

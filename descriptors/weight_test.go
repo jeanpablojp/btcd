@@ -1,8 +1,12 @@
 package descriptors
 
 import (
+	"encoding/hex"
+	"strings"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,5 +89,50 @@ func TestMultiNumCost(t *testing.T) {
 	for _, tc := range tests {
 		require.Equalf(t, tc.want, multiNumCost(tc.k, tc.n), "multiNum"+
 			"Cost(%d, %d)", tc.k, tc.n)
+	}
+}
+
+// TestMaxWeightEdges checks the weight of a bare multisig, whose scriptSig
+// counts four times, of an uncompressed key in a P2SH, and of a tapscript leaf
+// whose witness has 253 elements, where the element count takes three bytes.
+func TestMaxWeightEdges(t *testing.T) {
+	t.Parallel()
+
+	// 251 keys give 251 signatures or empty elements, which the leaf
+	// script and the control block bring to 253.
+	leafKeys := make([]string, 251)
+	for i := range leafKeys {
+		var secret [32]byte
+		secret[30], secret[31] = byte((100+i)>>8), byte(100+i)
+		_, pub := btcec.PrivKeyFromBytes(secret[:])
+		leafKeys[i] = hex.EncodeToString(schnorr.SerializePubKey(pub))
+	}
+
+	tests := []struct {
+		desc string
+		want uint64
+	}{{
+		// OP_0 <sig>.
+		desc: "multi(1," + genCompressed + "," + bipKeyCompressed + ")",
+		want: 4 * (1 + 73),
+	}, {
+		// <sig> <key> <redeem script>.
+		desc: "sh(pkh(" + genUncompressed + "))",
+		want: 4 * (73 + 66 + 26),
+	}, {
+		// A three-byte element count, a signature, 250 empty elements,
+		// the leaf script and the control block.
+		desc: "tr(" + secretFourXOnly + ",multi_a(1," +
+			strings.Join(leafKeys, ",") + "))",
+		want: 2 + 66 + 250 + 3 + 8536 + 1 + 33,
+	}}
+
+	for _, tc := range tests {
+		d, err := NewDescriptor(tc.desc)
+		require.NoError(t, err)
+
+		weight, err := d.MaxWeightToSatisfy()
+		require.NoError(t, err)
+		require.Equal(t, tc.want, weight, tc.desc[:16])
 	}
 }

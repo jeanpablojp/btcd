@@ -388,6 +388,12 @@ func TestDuplicateDerivedKeys(t *testing.T) {
 		xpub = "xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhM" +
 			"khgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZ" +
 			"ZvRcEL"
+
+		// xpub derives xpubChild0 at 0/0 and xpubChild1 at 0/1.
+		xpubChild0 = "038145454b87fc9ec3557478d6eadc2aea290b50f3c469" +
+			"b828abeb542ae8f8849d"
+		xpubChild1 = "02377ad06450813b5f7e10bc94b8b662513398c2d83086" +
+			"f8e67349a00909a5a5a4"
 	)
 	andV := func(a, b string) string {
 		return "and_v(v:pk(" + a + "),pk(" + b + "))"
@@ -403,6 +409,10 @@ func TestDuplicateDerivedKeys(t *testing.T) {
 		// In a tap leaf the x-only and the compressed form of a key
 		// are the same key in the script.
 		"tr(" + key + "," + andV(key[2:], key) + ")",
+
+		// Keys are compared at child 0, where xpub/0/* derives
+		// xpubChild0, as in Core.
+		"wsh(" + andV(xpub+"/0/*", xpubChild0) + ")",
 	} {
 
 		_, err := NewDescriptor(desc)
@@ -422,6 +432,11 @@ func TestDuplicateDerivedKeys(t *testing.T) {
 	require.NoError(t, err)
 	_, err = desc.AddressAt(&chaincfg.MainNetParams, 1, 0)
 	require.ErrorContains(t, err, "duplicate key")
+
+	// No other child is compared, so a key that xpub/0/* only derives at
+	// child 1 parses, as in Core.
+	_, err = NewDescriptor("wsh(" + andV(xpub+"/0/*", xpubChild1) + ")")
+	require.NoError(t, err)
 
 	// A hardened step below an xpub cannot be derived, so such keys are
 	// compared as written, and two different spellings are not taken for

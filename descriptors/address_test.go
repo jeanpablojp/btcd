@@ -23,3 +23,15 @@ func TestWitnessV0Script(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, append([]byte{0x00, 0x20}, program32...), script)
 }
+
+// TestScriptCodeMultipathBound asks for a script code past the multipath
+// length, which fails like the same index does for AddressAt.
+func TestScriptCodeMultipathBound(t *testing.T) {
+	t.Parallel()
+
+	d, err := NewDescriptor("wpkh(" + genCompressed + ")")
+	require.NoError(t, err)
+
+	_, err = d.ScriptCodeAt(1, 0)
+	require.Error(t, err)
+}

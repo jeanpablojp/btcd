@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -1443,5 +1444,109 @@ func TestPlanKeySpellingTwins(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, testTapLeafSig, result.Witness[0])
 		})
+	}
+}
+
+// TestPlanNilLookups plans and completes with the lookups left nil, which has
+// to fail rather than panic.
+func TestPlanNilLookups(t *testing.T) {
+	t.Parallel()
+
+	sig := func(string) ([]byte, bool) {
+		return make([]byte, 71), true
+	}
+	tests := []string{
+		"wpkh(" + genCompressed + ")",
+		"pkh(" + genCompressed + ")",
+		"wsh(pk(" + genCompressed + "))",
+		"wsh(and_v(v:pk(" + genCompressed + "),sha256(" + testSha256 +
+			")))",
+	}
+
+	for _, desc := range tests {
+		d, err := NewDescriptor(desc)
+		require.NoError(t, err)
+
+		_, err = d.PlanAt(0, 0, Assets{})
+		require.Error(t, err, desc)
+
+		plan, err := d.PlanAt(0, 0, Assets{
+			LookupEcdsaSig: func(string) bool { return true },
+			LookupPreimage: func(string, []byte) bool { return true },
+		})
+		require.NoError(t, err, desc)
+
+		_, err = plan.Satisfy(&Satisfier{})
+		require.Error(t, err, desc)
+
+		_, err = plan.Satisfy(&Satisfier{LookupEcdsaSig: sig})
+		if strings.Contains(desc, "sha256") {
+			require.Error(t, err, desc)
+		} else {
+			require.NoError(t, err, desc)
+		}
+	}
+}
+
+// TestPlanTapKeyPathUnavailable reports a size for the key-path signature while
+// reporting it unavailable, which leaves the key path out of the plan.
+func TestPlanTapKeyPathUnavailable(t *testing.T) {
+	t.Parallel()
+
+	d, err := NewDescriptor(
+		"tr(" + secretFourXOnly + ",pk(" + genXOnly + "))",
+	)
+	require.NoError(t, err)
+
+	plan, err := d.PlanAt(0, 0, Assets{
+		LookupTapKeySpendSig: func(string) (uint32, bool) {
+			return 64, false
+		},
+		LookupTapLeafScriptSig: func(string, string) (uint32, bool) {
+			return 64, true
+		},
+	})
+	require.NoError(t, err)
+
+	res, err := plan.Satisfy(&Satisfier{
+		LookupTapLeafScriptSig: func(string, string) ([]byte, bool) {
+			return testTapLeafSig, true
+		},
+	})
+	require.NoError(t, err)
+
+	// The signature, the leaf script and the control block.
+	require.Len(t, res.Witness, 3)
+}
+
+// TestPlanTapLeafTie plans two leaves of the same weight, which keeps the one
+// written first, whichever key it has.
+func TestPlanTapLeafTie(t *testing.T) {
+	t.Parallel()
+
+	for _, keys := range [][2]string{
+		{genXOnly, secretTwoXOnly}, {secretTwoXOnly, genXOnly},
+	} {
+		desc := "tr(" + secretFourXOnly + ",{pk(" + keys[0] + "),pk(" +
+			keys[1] + ")})"
+		d, err := NewDescriptor(desc)
+		require.NoError(t, err)
+
+		plan, err := d.PlanAt(0, 0, Assets{
+			LookupTapLeafScriptSig: func(string, string) (uint32, bool) {
+				return 64, true
+			},
+		})
+		require.NoError(t, err)
+
+		var asked []string
+		_, err = plan.Satisfy(&Satisfier{
+			LookupTapLeafScriptSig: func(pk, _ string) ([]byte, bool) {
+				asked = append(asked, pk)
+				return testTapLeafSig, true
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{keys[0]}, asked, desc)
 	}
 }
