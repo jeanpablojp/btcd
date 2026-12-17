@@ -1,6 +1,7 @@
 package miniscript
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -26,6 +27,43 @@ func hashChain(n int) string {
 	}
 	b.WriteString("sha256(" + testHash + ")")
 	b.WriteString(strings.Repeat(")", n))
+
+	return b.String()
+}
+
+// keyChain returns and_v(v:pk(K0),...,pk(Kn-1)) with the last key under m n:
+// wrappers. Each key is 35 script bytes and one op, and each wrapper one byte
+// and one op.
+func keyChain(n, m int) string {
+	var b strings.Builder
+	for i := range n - 1 {
+		fmt.Fprintf(&b, "and_v(v:pk(K%d),", i)
+	}
+	b.WriteString(strings.Repeat("n", m))
+	if m > 0 {
+		b.WriteString(":")
+	}
+	fmt.Fprintf(&b, "pk(K%d)", n-1)
+	b.WriteString(strings.Repeat(")", n-1))
+
+	return b.String()
+}
+
+// pkhChain returns and_v(v:pkh(K0),...,pkh(Kn-1)) with the last key under m n:
+// wrappers. Its satisfaction reveals a key with each signature, 107 bytes per
+// key in a Legacy scriptSig, and each wrapper adds a byte to the redeem script
+// the scriptSig pushes.
+func pkhChain(n, m int) string {
+	var b strings.Builder
+	for i := range n - 1 {
+		fmt.Fprintf(&b, "and_v(v:pkh(K%d),", i)
+	}
+	b.WriteString(strings.Repeat("n", m))
+	if m > 0 {
+		b.WriteString(":")
+	}
+	fmt.Fprintf(&b, "pkh(K%d)", n-1)
+	b.WriteString(strings.Repeat(")", n-1))
 
 	return b.String()
 }
@@ -143,6 +181,43 @@ func TestParseRejectsInsane(t *testing.T) {
 		expr:   "and_v(v:pk(A),multi_a(2,B,A))",
 		ctx:    P2TR,
 		errStr: "duplicate key A",
+	}, {
+		// With k = 1 the sub without a signature is enough, so anyone
+		// spends this once the time lock is met.
+		name:   "thresh with a signature-free sub",
+		expr:   "thresh(1,pk(A),adv:older(1))",
+		ctx:    P2TR,
+		errStr: "does not need signature",
+	}, {
+		// With two signature-free subs and k = 1, a third party can swap
+		// one for the other.
+		name:   "thresh with k+1 signature-free subs",
+		expr:   "and_v(v:pk(B),thresh(1,pk(A),adv:older(1),adv:older(2)))",
+		ctx:    P2TR,
+		errStr: "malleable",
+	}, {
+		// One op past the consensus limit, so no spend is valid.
+		name:   "one op over the P2WSH op count limit",
+		expr:   "n:" + hashChain(50),
+		ctx:    P2WSH,
+		errStr: "202 ops",
+	}, {
+		name:   "one op over the Legacy op count limit",
+		expr:   strings.Repeat("n", 201) + ":pk(A)",
+		ctx:    Legacy,
+		errStr: "202 ops",
+	}, {
+		// One byte past what a redeem script push may hold.
+		name:   "one byte over the Legacy script size limit",
+		expr:   keyChain(14, 31),
+		ctx:    Legacy,
+		errStr: "the script size is 521",
+	}, {
+		// One byte past the scriptSig a node relays.
+		name:   "one byte over the Legacy scriptSig limit",
+		expr:   pkhChain(12, 64),
+		ctx:    Legacy,
+		errStr: "scriptSig of 1651 bytes",
 	}}
 
 	for _, tc := range tests {
@@ -209,6 +284,18 @@ func TestParseAcceptsSane(t *testing.T) {
 		name: "distinct keys everywhere",
 		expr: "or_d(pk(A),and_v(v:pkh(B),multi(2,C,D,E)))",
 		ctx:  P2WSH,
+	}, {
+		name: "at the Legacy op count limit",
+		expr: strings.Repeat("n", 200) + ":pk(A)",
+		ctx:  Legacy,
+	}, {
+		name: "at the Legacy script size limit",
+		expr: keyChain(14, 30),
+		ctx:  Legacy,
+	}, {
+		name: "at the Legacy scriptSig limit",
+		expr: pkhChain(12, 63),
+		ctx:  Legacy,
 	}}
 
 	for _, tc := range tests {

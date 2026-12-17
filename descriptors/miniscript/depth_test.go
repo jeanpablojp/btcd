@@ -61,6 +61,17 @@ func TestNestingDepthLimit(t *testing.T) {
 		ctx:       P2WSH,
 		expectErr: true,
 	}, {
+		// A child's wrappers count as well: the and_v is one level and
+		// the pk under the wrappers another.
+		name: "wrappers on a child at limit",
+		expr: "and_v(v:pk(B)," + nestedWrappers(maxNestingDepth-2) + ")",
+		ctx:  P2TR,
+	}, {
+		name:      "wrappers on a child one over limit",
+		expr:      "and_v(v:pk(B)," + nestedWrappers(maxNestingDepth-1) + ")",
+		ctx:       P2TR,
+		expectErr: true,
+	}, {
 		name: "nested and_v below limit",
 		expr: nestedAndV(200),
 		ctx:  P2TR,

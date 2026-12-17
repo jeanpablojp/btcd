@@ -583,6 +583,110 @@ func TestValueArgumentWrappers(t *testing.T) {
 	}
 }
 
+// TestParseRefusals checks the parser's own refusals, which run before any
+// analysis. Without them an expression gets through that loses funds or isn't
+// the one written. multi(0,A,B) is spent with no signature and multi(3,A,B) is
+// never spent, and an expression missing its last parenthesis parses as its
+// last argument.
+func TestParseRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		expr   string
+		ctx    Context
+		errStr string
+	}{
+		{"multi(0,A,B)", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi_a(0,A,B)", P2TR, "k must 1 ≤ k ≤ n"},
+		{"thresh(0,pk(A),s:pk(B))", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi(3,A,B)", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi_a(3,A,B)", P2TR, "k must 1 ≤ k ≤ n"},
+		{"thresh(3,pk(A),s:pk(B))", P2WSH, "k must 1 ≤ k ≤ n"},
+		{"multi(1,A,B)", P2TR, "multi is not allowed in the P2TR"},
+		{"older(0)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"after(0)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"older(2147483648)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"after(2147483648)", P2WSH, "n must 1 ≤ n < 2^31"},
+		{"or_i(pk(A),pk(B))", Legacy, "or_i (and the u: and l:"},
+		{"dv:older(1)", Legacy, "the d: wrapper is malleable"},
+		{"and_v(v:pk(A),1:pk(B))", P2WSH, "unknown wrapper: 1"},
+		{"and_v(v:pk(A),0:pk(B))", P2WSH, "unknown wrapper: 0"},
+		{"s:thresh(1,0)", P2WSH, "wrong properties"},
+		{"pk(A(B))", P2WSH, "must not contain subexpressions"},
+		{"pk((A)", P2WSH, "the sequence (( is invalid"},
+		{"and_v(v:pk(A),pk(B)", P2WSH, "unbalanced"},
+		{"pk(A))", P2WSH, "unbalanced"},
+	} {
+		t.Run(tc.expr, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := ParseInsane(tc.expr, tc.ctx)
+			require.ErrorContains(t, err, tc.errStr)
+		})
+	}
+}
+
+// TestApplyVarsKeyLength checks that a key of the other context's length is
+// refused. BIP342 treats a 33-byte key in a Tapscript leaf as an unknown public
+// key type, and OP_CHECKSIG then succeeds on any non-empty signature.
+func TestApplyVarsKeyLength(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		ctx    Context
+		keyLen int
+	}{
+		{P2TR, 33},
+		{P2WSH, 32},
+		{Legacy, 32},
+	} {
+		node, err := Parse("pk(A)", tc.ctx)
+		require.NoError(t, err)
+
+		err = node.ApplyVars(func(string) ([]byte, error) {
+			return bytes.Repeat([]byte{2}, tc.keyLen), nil
+		})
+		require.ErrorContainsf(
+			t, err, "expected to be of size", "%d bytes in %v",
+			tc.keyLen, tc.ctx,
+		)
+	}
+}
+
+// TestCloneIndependent checks that ApplyVars on a clone leaves the template and
+// the other clones alone, which is what lets one parsed expression serve every
+// derivation index.
+func TestCloneIndependent(t *testing.T) {
+	t.Parallel()
+
+	template, err := Parse("and_v(v:pk(A),or_d(pk(B),older(144)))", P2WSH)
+	require.NoError(t, err)
+
+	keysFrom := func(seed byte) func(string) ([]byte, error) {
+		return func(id string) ([]byte, error) {
+			_, pub := btcec.PrivKeyFromBytes([]byte{seed, id[0]})
+			return pub.SerializeCompressed(), nil
+		}
+	}
+
+	one, two := template.Clone(), template.Clone()
+	require.NoError(t, one.ApplyVars(keysFrom(1)))
+	before, err := one.Script()
+	require.NoError(t, err)
+
+	require.NoError(t, two.ApplyVars(keysFrom(2)))
+	after, err := one.Script()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+
+	other, err := two.Script()
+	require.NoError(t, err)
+	require.NotEqual(t, before, other)
+
+	_, err = template.Script()
+	require.Error(t, err)
+}
+
 // TestDupIfUnit checks that the d: wrapper is unit in Tapscript but not in
 // P2WSH. MINIMALIF is a consensus rule in Tapscript, so the only element that
 // satisfies the OP_IF of a d: there is the single byte 0x01, which is what the

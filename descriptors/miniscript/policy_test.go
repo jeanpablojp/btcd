@@ -80,6 +80,34 @@ func TestPolicyNormalize(t *testing.T) {
 	}
 }
 
+// TestLiftThresholds checks that a k-of-n multi lifts to a k-of-n threshold of
+// its keys, and an andor to the or of its and-branch and its else-branch.
+func TestLiftThresholds(t *testing.T) {
+	t.Parallel()
+
+	ast, err := Parse("multi(2,A,B,C)", P2WSH)
+	require.NoError(t, err)
+	policy, err := ast.Lift()
+	require.NoError(t, err)
+	require.Equal(t, &Policy{Type: PolicyThresh, K: 2, Subs: []*Policy{
+		{Type: PolicyKey, Key: "A"},
+		{Type: PolicyKey, Key: "B"},
+		{Type: PolicyKey, Key: "C"},
+	}}, policy)
+
+	ast, err = Parse("andor(pk(A),older(10),pk(B))", P2WSH)
+	require.NoError(t, err)
+	policy, err = ast.Lift()
+	require.NoError(t, err)
+	require.Equal(t, &Policy{Type: PolicyThresh, K: 1, Subs: []*Policy{
+		{Type: PolicyThresh, K: 2, Subs: []*Policy{
+			{Type: PolicyKey, Key: "A"},
+			{Type: PolicyOlder, Locktime: 10},
+		}},
+		{Type: PolicyKey, Key: "B"},
+	}}, policy)
+}
+
 // TestLiftHash checks literal and substituted commitments independently of key
 // derivation, and rejects unresolved hashes instead of silently dropping them.
 func TestLiftHash(t *testing.T) {

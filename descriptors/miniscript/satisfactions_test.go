@@ -2,9 +2,12 @@ package miniscript
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"testing"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/stretchr/testify/require"
@@ -255,6 +258,16 @@ func TestSatisfactionOr(t *testing.T) {
 		require.Equal(t, byte(0x02), chosen(s.or(b)))
 	})
 
+	t.Run("two signature-free branches are malleable", func(t *testing.T) {
+		t.Parallel()
+
+		// A third party can swap either one for the other, so the one
+		// kept is malleable.
+		s := sat(0x01, true, false, false)
+		b := sat(0x02, true, false, false)
+		require.True(t, s.or(b).malleable)
+	})
+
 	t.Run("smaller witness wins", func(t *testing.T) {
 		t.Parallel()
 
@@ -270,6 +283,117 @@ func TestSatisfactionOr(t *testing.T) {
 		}
 		require.Equal(t, byte(0x01), chosen(s.or(b)))
 	})
+}
+
+// TestSatisfyMalleableDissatisfactions checks that the dissatisfactions a third
+// party can produce without a signature are marked malleable. A hash's is any
+// 32 bytes other than the preimage, and j:'s is one too when its child has such
+// a dissatisfaction.
+func TestSatisfyMalleableDissatisfactions(t *testing.T) {
+	t.Parallel()
+
+	satisfier := &Satisfier{
+		Preimage: func(string, []byte) ([]byte, bool) {
+			return nil, false
+		},
+	}
+	for _, expr := range []string{
+		"sha256(" + testHash + ")",
+		"j:sha256(" + testHash + ")",
+	} {
+		node, err := ParseInsane(expr, P2WSH)
+		require.NoError(t, err)
+		require.NoError(t, node.ApplyVars(func(string) ([]byte, error) {
+			return nil, nil
+		}))
+
+		sats, err := satisfy(node, satisfier)
+		require.NoError(t, err)
+		require.Truef(t, sats.dsat.malleable, "%s", expr)
+	}
+}
+
+// TestSatisfyThreshLeftOutSigFree checks that a threshold is not satisfied
+// while a satisfiable sub expression that needs no signature is left out, since
+// a third party could put it in.
+func TestSatisfyThreshLeftOutSigFree(t *testing.T) {
+	t.Parallel()
+
+	one, two := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	hashOne, hashTwo := sha256.Sum256(one), sha256.Sum256(two)
+	expr := fmt.Sprintf("thresh(1,sha256(%x),a:sha256(%x))", hashOne,
+		hashTwo)
+
+	for _, tc := range []struct {
+		name      string
+		preimages map[[32]byte][]byte
+		satisfied bool
+	}{{
+		name:      "both preimages",
+		preimages: map[[32]byte][]byte{hashOne: one, hashTwo: two},
+	}, {
+		name:      "one preimage",
+		preimages: map[[32]byte][]byte{hashOne: one},
+		satisfied: true,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			node, err := ParseInsane(expr, P2WSH)
+			require.NoError(t, err)
+			require.NoError(t, node.ApplyVars(
+				func(string) ([]byte, error) { return nil, nil },
+			))
+
+			_, err = node.Satisfy(&Satisfier{
+				Preimage: func(_ string, hash []byte) ([]byte, bool) {
+					preimage, ok := tc.preimages[[32]byte(hash)]
+					return preimage, ok
+				},
+			})
+			if tc.satisfied {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+// TestSatisfyMultiKeepsShortest checks that a multi given more signatures than
+// it needs keeps the shortest ones, which keeps its witness the smallest.
+func TestSatisfyMultiKeepsShortest(t *testing.T) {
+	t.Parallel()
+
+	keys := make(map[string][]byte)
+	for _, id := range []string{"A", "B", "C"} {
+		_, pub := btcec.PrivKeyFromBytes([]byte(id))
+		keys[id] = pub.SerializeCompressed()
+	}
+	sigs := map[string][]byte{
+		"A": bytes.Repeat([]byte{0x0a}, 71),
+		"B": bytes.Repeat([]byte{0x0b}, 72),
+		"C": bytes.Repeat([]byte{0x0c}, 70),
+	}
+
+	node, err := ParseInsane("multi(2,A,B,C)", P2WSH)
+	require.NoError(t, err)
+	require.NoError(t, node.ApplyVars(func(id string) ([]byte, error) {
+		return keys[id], nil
+	}))
+
+	witness, err := node.Satisfy(&Satisfier{
+		Sign: func(pub []byte) ([]byte, bool) {
+			for id, key := range keys {
+				if bytes.Equal(key, pub) {
+					return sigs[id], true
+				}
+			}
+			return nil, false
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, wire.TxWitness{{}, sigs["A"], sigs["C"]}, witness)
 }
 
 // TestSatisfyIncompleteSatisfier checks that a satisfier which is missing a

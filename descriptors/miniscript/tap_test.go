@@ -75,6 +75,12 @@ func TestExecStack(t *testing.T) {
 		ctx:        P2TR,
 		exec:       4,
 	}, {
+		// Three witness elements and the key of A, and four again
+		// after the OP_DUP and the hash push of pkh(B).
+		miniscript: "and_v(v:pk(A),pkh(B))",
+		ctx:        P2WSH,
+		exec:       4,
+	}, {
 		// Two signatures and the first key.
 		miniscript: "and_v(v:pk(A),pk(B))",
 		ctx:        P2TR,
