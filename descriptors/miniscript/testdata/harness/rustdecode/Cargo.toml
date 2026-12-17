@@ -1,0 +1,8 @@
+[package]
+name = "rustdecode"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+miniscript = { git = "https://github.com/rust-bitcoin/rust-miniscript", rev = "698b97faf1e37e77ce66521b31c54178a5721dbb" }
